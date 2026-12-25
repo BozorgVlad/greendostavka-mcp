@@ -24,4 +24,4 @@ The server opens its own page on `127.0.0.1` in the user's browser. The user typ
 - The user types an SMS code on a page that is not the store's. The page looks similar but says that it is unofficial.
 - If Green changes how it signs users in, the page stops working. There is no second way.
 - The limits are per page: a new login starts the count again, and there is no pause between SMS.
-- Code attempts are counted but not checked before a request. Requests sent in parallel can exceed five. The risk was judged small, because it takes access to the page on the user's computer. beldostavki-mcp checks this.
+- Code attempts were first counted without a check before the request, so parallel requests could exceed five. Since 2026-12-25 they cannot.

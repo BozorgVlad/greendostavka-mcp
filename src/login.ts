@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Api, SITE, siteMessage } from "./api.js";
 import { ShopError } from "./errors.js";
@@ -61,11 +62,15 @@ async function auth(path: string, body: object) {
   return res.headers.getSetCookie();
 }
 
+/** With its full path on Windows, which would otherwise start a cmd.exe lying in the folder the agent works in. */
+export const openerFor = (url: string): [string, string[]] =>
+  process.platform === "win32"
+    ? [join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe"), ["/c", "start", "", url]]
+    : [process.platform === "darwin" ? "open" : "xdg-open", [url]];
+
 function openInBrowser(url: string) {
-  const [cmd, args]: [string, string[]] =
-    process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] : process.platform === "darwin" ? ["open", [url]] : ["xdg-open", [url]];
   try {
-    spawn(cmd, args, { stdio: "ignore", detached: true }).on("error", () => {}).unref();
+    spawn(...openerFor(url), { stdio: "ignore", detached: true }).on("error", () => {}).unref();
   } catch {
     // The URL is also shown to the user.
   }
@@ -132,6 +137,12 @@ for (const form of [$("phone"), $("code")]) form.onsubmit = async (e) => {
 };
 </script>`;
 
+/** A session that works, or undefined. */
+async function workingSession(phone: string, code: string): Promise<string | undefined> {
+  const session = sessionFrom(await auth("auth/verify-confirm-code/", { phoneNumber: phone, code, clientType: "web" }));
+  return session && (await new Green(new Api(() => session)).signedIn()) ? session : undefined;
+}
+
 /**
  * A one-time page on 127.0.0.1, opened in the user's own browser: they type
  * the number and SMS code there, this process passes them to the site and
@@ -142,6 +153,7 @@ export async function login(signal: AbortSignal, onUrl: (url: string) => void = 
   const secret = randomBytes(16).toString("hex");
   let phone: string | undefined;
   let codesLeft = 5;
+  let checking = 0;
   let smsLeft = 5;
   let done = (_failure?: ShopError) => {};
   const finished = new Promise<ShopError | undefined>((resolve) => (done = resolve));
@@ -171,9 +183,12 @@ export async function login(signal: AbortSignal, onUrl: (url: string) => void = 
       if (req.url === `/${secret}/code`) {
         if (!phone) return send(200, JSON.stringify({ error: "Сначала получи код." }));
         if (!/^\d{3,8}$/.test(v)) return send(200, JSON.stringify({ error: "Введи цифры кода из SMS." }));
+        if (codesLeft <= 0) return send(200, JSON.stringify({ error: "Попытки закончились. Попроси ассистента начать вход заново." }));
+        // Counted before the request, so parallel ones cannot slip past.
         codesLeft--;
-        const session = sessionFrom(await auth("auth/verify-confirm-code/", { phoneNumber: phone, code: v, clientType: "web" }));
-        if (!session || !(await new Green(new Api(() => session)).signedIn())) {
+        checking++;
+        const session = await workingSession(phone, v).finally(() => checking--);
+        if (!session) {
           return send(200, JSON.stringify({ error: "Сайт принял код, но не выдал сессию. Возможно, сайт изменился." }));
         }
         save(session);
@@ -187,7 +202,8 @@ export async function login(signal: AbortSignal, onUrl: (url: string) => void = 
       send(200, JSON.stringify({ error: e instanceof ShopError ? e.message : "Внутренняя ошибка, подробности в логе сервера." }));
     } finally {
       // Ends this login, so that the next call opens a fresh page instead of rejoining a locked one.
-      if (codesLeft <= 0) done(new ShopError("Пять неудачных попыток ввести код. Вызови login ещё раз: откроется новая страница."));
+      // Other codes may still be checked: one of them can be right.
+      if (codesLeft <= 0 && checking === 0) done(new ShopError("Пять неудачных попыток ввести код. Вызови login ещё раз: откроется новая страница."));
     }
   });
 

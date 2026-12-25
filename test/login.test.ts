@@ -4,12 +4,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { LoginRequired } from "../src/errors.js";
-import { login, LoginAttempt, phoneDigits, sessionFrom, sitePhone } from "../src/login.js";
+import { login, LoginAttempt, openerFor, phoneDigits, sessionFrom, sitePhone } from "../src/login.js";
 import { readToken, saveToken } from "../src/token.js";
 
 // LoginAttempt never keeps the process alive by itself; here nothing else does.
 const keepAlive = setInterval(() => {}, 1_000);
 after(() => clearInterval(keepAlive));
+
+test("the page is opened by a program with a full path, not by one from the current folder", { skip: process.platform !== "win32" }, () => {
+  const [program, args] = openerFor("http://127.0.0.1:1/x");
+  assert.match(program, /^[A-Z]:\\.*\\System32\\cmd\.exe$/i);
+  assert.equal(args.at(-1), "http://127.0.0.1:1/x");
+});
 
 test("phone numbers are sent in the form the site uses", () => {
   assert.equal(sitePhone("+375 (29) 123-45-67"), "+375 29 123 45 67");
@@ -58,9 +64,9 @@ test("the login page answers only on its secret path, from its own host, to JSON
 });
 
 /** Runs a login against a fake site; requests to the local page stay real. Never saves to the home folder. */
-async function withFakeSite(work: (post: (path: string, v: string) => Promise<any>, state: { saved: string[]; sms: number; result: Promise<unknown>; html: string }) => Promise<void>) {
+async function withFakeSite(work: (post: (path: string, v: string) => Promise<any>, state: { saved: string[]; sms: number; codes: number; result: Promise<unknown>; html: string }) => Promise<void>) {
   const real = globalThis.fetch;
-  const state = { saved: [] as string[], sms: 0, result: Promise.resolve() as Promise<unknown>, html: "" };
+  const state = { saved: [] as string[], sms: 0, codes: 0, result: Promise.resolve() as Promise<unknown>, html: "" };
   globalThis.fetch = (async (input: any, init: any) => {
     const url = String(input);
     if (url.startsWith("http://127.0.0.1")) return real(input, init);
@@ -71,6 +77,9 @@ async function withFakeSite(work: (post: (path: string, v: string) => Promise<an
       return new Response("{}");
     }
     if (url.endsWith("auth/verify-confirm-code/")) {
+      state.codes++;
+      // Wrong codes are refused at once, the right one takes a while.
+      if (JSON.parse(init.body).code === "1234") await new Promise((r) => setTimeout(r, 50));
       return JSON.parse(init.body).code === "1234"
         ? new Response("{}", { headers: { "set-cookie": "Authorization=good; HttpOnly" } })
         : new Response(JSON.stringify({ errors: [{ message: "WRONG" }] }), { status: 400 });
@@ -109,6 +118,15 @@ test("five wrong codes end the login, so the next one opens a fresh page", { tim
     for (let i = 0; i < 5; i++) assert.match((await post("/code", "9999")).error, /WRONG/);
     assert.match(String(await state.result), /откроется новая страница/);
     assert.deepEqual(state.saved, []);
+  }));
+
+test("codes sent at the same time cannot exceed the limit of five, and the right one among them counts", { timeout: 10_000 }, () =>
+  withFakeSite(async (post, state) => {
+    await post("/phone", "+375291234567");
+    await Promise.allSettled(["1234", ...Array.from({ length: 11 }, () => "9999")].map((code) => post("/code", code)));
+    assert.equal(state.codes, 5);
+    assert.equal(await state.result, "ok");
+    assert.equal(state.saved.length, 1);
   }));
 
 test("one login page sends at most five SMS", { timeout: 10_000 }, () =>
