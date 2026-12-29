@@ -54,6 +54,8 @@ Say it in your own words:
 | `get_delivery_address` | active and saved addresses, the store | required |
 | `set_delivery_address` | makes one of the saved addresses active | required |
 
+If an addition fails or the quantity differs, the server keeps items marked for removal. Check the cart before requesting removal separately.
+
 The Green site has no reviews, so there are none here. The server does not create new addresses: you add them yourself on the site.
 
 ## Signing in

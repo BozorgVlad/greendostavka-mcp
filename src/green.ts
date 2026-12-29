@@ -294,8 +294,8 @@ export class Green {
     const next = new Map(before.lines.map((l) => [l.productId, l.quantity]));
     for (const { id, quantity } of changes) {
       const p = found.find((x) => x.id === id);
-      if (quantity === 0) next.delete(id);
-      else if (!p?.storeProduct?.isActive) {
+      if (quantity === 0) continue;
+      if (!p?.storeProduct?.isActive) {
         reasons.set(id, "товара нет в этом магазине");
         // Taking some of it out is still fine.
         if (quantity < quantityIn(before, id)) next.set(id, quantity);
@@ -305,6 +305,7 @@ export class Green {
         if (Math.min(quantity, max) > 0) next.set(id, Math.min(quantity, max));
       }
     }
+    const removals = changes.filter((c) => !c.quantity && next.has(c.id));
     const changed = next.size !== before.lines.length || before.lines.some((l) => next.get(l.productId) !== l.quantity);
 
     const unknown = (e: unknown) => ({
@@ -318,6 +319,19 @@ export class Green {
           body: { products: [...next].map(([productId, quantity]) => ({ productId, quantity })) },
           signal,
         });
+      }
+      if (removals.length) {
+        // Keep concurrent additions and check the actual quantities before deleting.
+        const current = changed ? await this.#rawCart(signal) : before;
+        const edited = removals.some(({ id }) => quantityIn(current, id) !== quantityIn(before, id));
+        if (edited || current.id !== before.id || current.status === "edit" ||
+            changes.some((c) => c.quantity && (reasons.has(c.id) || quantityIn(current, c.id) !== c.quantity))) {
+          for (const { id } of removals) reasons.set(id, "Сохранён: замена не подтверждена или корзина изменилась.");
+        } else {
+          const products = current.lines.filter((l) => !removals.some((c) => c.id === l.productId))
+            .map(({ productId, quantity }) => ({ productId, quantity }));
+          await this.api.call("PUT", `carts/${current.id}/products`, { body: { products }, signal });
+        }
       }
     } catch (e) {
       // No answer, or a broken one: the cart may have changed all the same.
